@@ -163,3 +163,41 @@ test("S5: no permission, no read, a disconnect or a read in progress is unknown,
   expect(last).toMatchObject({ state: "unknown", count: 1 });
   expect(last.reason).toBe("Evidence unavailable · last read · 1 unresolved input.");
 });
+
+test("#5983: an input never confirmed as delivered can never be accepted, so the chat is restricted with New chat, before recording or review", () => {
+  const p = projection({ unresolvedCount: 34, restriction: "restricted", pendingCount: 1 });
+  expect(deriveChatPolicy({ ...ready, projection: p, blocked: 30 })).toMatchObject({
+    state: "restricted",
+    newChatGuidance: true,
+    blocked: 30,
+  });
+  expect(
+    deriveChatPolicy({ ...ready, projection: p, blocked: 0 }).state,
+    "with nothing blocked, recording still waits",
+  ).toBe("recording");
+  expect(
+    deriveChatPolicy({
+      ...ready,
+      projection: projection({ unresolvedCount: 4, restriction: "restricted" }),
+    }).state,
+    "every input can be cleared: review",
+  ).toBe("review");
+});
+
+test("#5983 review: a blocked input outranks a recorder still starting, so the chat offers New chat", () => {
+  const waiting = projection({
+    unresolvedCount: 1,
+    restriction: "restricted",
+    coverage: {
+      detectorVersion: 1,
+      state: "incomplete",
+      epochs: [{ ...epoch, status: "incomplete", reason: "missing_detector_acknowledgement" }],
+      exclusions: [],
+    },
+  });
+  expect(
+    deriveChatPolicy({ ...ready, projection: waiting, blocked: 1 }),
+    "BLOCKED_OUTRANKS_A_STARTING_RECORDER",
+  ).toMatchObject({ state: "restricted", newChatGuidance: true, blocked: 1 });
+  expect(deriveChatPolicy({ ...ready, projection: waiting }).state).toBe("recording");
+});
