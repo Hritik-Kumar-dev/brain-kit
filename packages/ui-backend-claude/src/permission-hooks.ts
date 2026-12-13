@@ -40,6 +40,8 @@ import {
 } from "@schlessera/brain-ui-sdk/server";
 
 import { BRAIN_UPDATE_TOOL, lockKeyForTool, MUTATING_TOOL_MATCHER } from "./tool-policy.js";
+import { nativeWriteOutsideBrain } from "./note-rule-reach.js";
+import { STALE_SAFETY_ADMISSION } from "@schlessera/brain-ui-sdk/server";
 import type { TurnLockBinding } from "./turn-lock.js";
 import { createAgentHook, createRtkHook } from "./input-rewrite-hooks.js";
 import type { BackendLogFn } from "./options.js";
@@ -82,6 +84,16 @@ export interface PermissionWiringOptions {
   maintenance?: import("@schlessera/brain-host-runtime/internal").MaintenanceHost;
   fileVersions?: NativeFileVersions;
   observeFile?: (path: string) => ObservedWorkerFile | undefined;
+  /**
+   * Directories outside the brain this turn's worker sees as the same host
+   * directories at the same paths: a shared bind, with no mount of the
+   * worker's own at or under any part of one. A native write named under one
+   * and landing there is beyond the Google note rule (#6028,
+   * `nativeWriteOutsideBrain`). None by default, and a launched worker's host
+   * names none: every place such a worker can write outside the brain is its
+   * own (review F2).
+   */
+  sharedDirectories?: readonly string[];
 }
 
 /**
@@ -400,6 +412,20 @@ export function createPermissionContext(
     });
   };
   const commandAllowed = commandGateTools(allowed);
+  /**
+   * The host's Google note rule (#5126) on a write this backend runs itself.
+   * It reaches only writes into the brain (#6028, ruling O1): a native
+   * writer whose target lands outside the brain, in a directory the worker
+   * shares with the host, is not asked about (review F2).
+   */
+  const googleNoteRule = async (write: {
+    toolUseId: string;
+    toolName: string;
+    input: unknown;
+  }): Promise<string | null> =>
+    nativeWriteOutsideBrain(write.toolName, write.input, brainPath, options.sharedDirectories ?? [])
+      ? null
+      : ((await req.bridge.googleNoteRule?.(write)) ?? null);
 
   /** Re-run the shared policy on an approval's edited input (#145). */
   const recheckEdit = (
@@ -458,6 +484,7 @@ export function createPermissionContext(
     withheld,
     commandAllowed,
     recheckEdit,
+    googleNoteRule,
   };
 }
 
@@ -625,6 +652,7 @@ export function canUseToolFor(ctx: PermissionContext): NonNullable<Options["canU
     enforced,
     permissionOptions,
     recheckEdit,
+    googleNoteRule,
   } = ctx;
   return async (toolName, input, opts) => {
     if (req.signal.aborted || isCompletedAutonomousToolCall(req.autonomous, toolName, input))
@@ -750,7 +778,7 @@ export function canUseToolFor(ctx: PermissionContext): NonNullable<Options["canU
     // raised for, so the same input the hook already asked about goes on.
     if (decision.behavior === "allow") {
       const effective = decision.updatedInput ?? input;
-      const note = await req.bridge.googleNoteRule?.({
+      const note = await googleNoteRule({
         toolUseId: opts.toolUseID,
         toolName,
         input: effective,
@@ -842,6 +870,7 @@ export function mutatingHookFor(ctx: PermissionContext): HookCallback {
     permissionOptions,
     commandAllowed,
     recheckEdit,
+    googleNoteRule,
   } = ctx;
   return async (hookInput) => {
     if (hookInput.hook_event_name !== "PreToolUse") {
@@ -1009,7 +1038,7 @@ export function mutatingHookFor(ctx: PermissionContext): HookCallback {
     // the lock: a write that would put a copied mail into the brain waits for
     // the owner's card, and what never enters a note is refused. Every
     // native writer and the shell pass here whatever admitted them.
-    const note = await req.bridge.googleNoteRule?.({
+    const note = await googleNoteRule({
       toolUseId: hookInput.tool_use_id,
       toolName: hookInput.tool_name,
       input: finalInput,
@@ -1238,7 +1267,7 @@ function createRewriteHooks(ctx: PermissionContext, options: PermissionWiringOpt
             },
           };
         // The Google note rule (#5126 review F2): the rewrite is what runs, so it is checked as the original was.
-        const note = await req.bridge.googleNoteRule?.({
+        const note = await ctx.googleNoteRule({
           toolUseId: args[0].tool_use_id,
           toolName,
           input: output.hookSpecificOutput.updatedInput,
@@ -1473,6 +1502,17 @@ export function createPermissionWiring(
   };
   const mutatingHook = mutatingHookFor(ctx);
   const { agentHook, rtkHook } = createRewriteHooks(ctx, options);
+  // The reason of the first deny this backend gave each call (#6028). The
+  // runtime keeps the reason of the LAST deny it receives for a call, and the
+  // first deny refuses the call at the collector, which takes the call's own
+  // admission view out of recording: a sibling hook finishing after it would
+  // read that refusal as a safety change and answer the stale-admission text,
+  // hiding why the call was refused. Only that misdiagnosis is replaced: a
+  // later stale-admission deny of an already refused call carries the first
+  // deny's reason. Any other deny keeps its own reason, so which reason the
+  // runtime keeps never depends on which hook finished first. Only the text
+  // changes; every deny stays a deny.
+  const refusals = new Map<string, string>();
   // Claude runs matching hooks in parallel. Every hook, including a read
   // observation or rewrite that finishes last, must fence its own final wait.
   // Outward gates still recompute standing/per-use authority in their bodies.
@@ -1486,14 +1526,26 @@ export function createPermissionWiring(
       try {
         if (args[0].hook_event_name === "PreToolUse")
           admit(args[0].tool_use_id, args[0].tool_name, seen);
-        const output = await fenced(hook, args);
+        let output = await fenced(hook, args);
         if (
           args[0].hook_event_name === "PreToolUse" &&
           "hookSpecificOutput" in output &&
           output.hookSpecificOutput?.hookEventName === "PreToolUse" &&
           output.hookSpecificOutput.permissionDecision === "deny"
-        )
+        ) {
+          const first = refusals.get(args[0].tool_use_id);
+          if (first === undefined)
+            refusals.set(
+              args[0].tool_use_id,
+              output.hookSpecificOutput.permissionDecisionReason ?? "Blocked by hook",
+            );
+          else if (output.hookSpecificOutput.permissionDecisionReason === STALE_SAFETY_ADMISSION)
+            output = {
+              ...output,
+              hookSpecificOutput: { ...output.hookSpecificOutput, permissionDecisionReason: first },
+            };
           await refuse(args[0].tool_use_id);
+        }
         return output;
       } finally {
         done?.();

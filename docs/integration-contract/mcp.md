@@ -2730,6 +2730,20 @@ closing source line, `GOOGLE_NOTE_SOURCE_LINE`, the only place Gmail ids go
 stops. A session retained before a change to this line keeps its earlier
 append byte for byte, and lists the six tools from its next turn.
 
+The line states the note rule before the first write (additive, #6034), in
+the words its refusals use, so the two cannot drift apart: the guidance every
+refusal ends with (`GOOGLE_NOTE_GUIDANCE`, including that a Gmail web link
+holds the thread id and so goes only in the source line, and that the source
+line's display name, subject and link hold no address); that copying
+`GOOGLE_NOTE_RUN_WORDS` (40) words or more needs the owner's note card, which
+only a file write tool can raise; that raw message headers and Gmail metadata
+(`GOOGLE_NOTE_METADATA`) never enter a note; the rule's reach over the shell
+(`GOOGLE_NOTE_SHELL_GUIDANCE`, #6028); and that a refusal that says
+`GOOGLE_NOTE_NOTHING_WRITTEN` and repeats these rules is final for that input,
+so the model changes the input instead of repeating the call. The line is
+still fixed text for a session's fixed roster, and a brief without the Gmail
+tools holds none of it.
+
 ### The note rule (additive, #5126)
 
 Ruling 7 (Nov 30 Q12 and Q15). A note holds the owner's content: facts, a
@@ -2839,11 +2853,52 @@ it.
    closes unanswered, voice, a turn no owner can see and a shell command
    refuse with the guidance.
 
+**Only writes into the brain** (additive, #6028; maintainer ruling O1). The
+rule keeps mail out of notes, so it reaches only a write that may land in the
+brain. A shell command of either backend is not checked when a narrow
+recognizer reads it as read-only (`readOnlyShell`,
+`packages/ui-server/src/google/note-rule.ts`): one or more commands of
+`GOOGLE_NOTE_READ_ONLY_COMMANDS` (`grep`, `rg`, `cat`, `head`, `tail`, `ls`,
+`wc`, `find`), or the forms the host's RTK rewrite gives them (`rtk grep`,
+`rtk rg`, `rtk read`, `rtk ls`, `rtk wc`, `rtk find`), joined only by pipes,
+`;`, `&&`, `||` or line breaks, with no `find` action that runs a program or
+writes a file, no `rg` preprocessor, no option of `rtk read` beyond those its
+help lists, and no unquoted glob after `find` or `rg` (`rtk grep` is screened
+as `rg`). It refuses whatever it cannot model, as may write: a redirection, a
+variable or `$`-quote, a command substitution, a subshell, group, background
+job or comment, any other command or `rtk` subcommand, and a backslash before
+a line break anywhere. Any other shell command is checked as before. Claude's
+`Write`, `Edit`, `MultiEdit` and `NotebookEdit` are not checked only where
+the host's view of the target provably matches the worker's
+(`nativeWriteOutsideBrain`, `packages/ui-backend-claude/src/note-rule-reach.ts`):
+named under a directory the host names as shared with the worker, with no
+`..`, landing exactly there and outside the brain. A worker's own mounts (its
+`/tmp`, homes and masks) are not shared, and the backend names no shared
+directory for the workers it launches, so every native write of theirs is
+checked as before, as are the MCP `edit_file` route, pi's file tools, brain
+writes and module tools.
+
 A refusal is the call's denial on a backend's own write, and on the
 application route a result `{ ok: false, code: "google_note_rule", message,
 changes: [] }`; nothing is written. Its message ends with the guidance
-(`GOOGLE_NOTE_GUIDANCE`): facts, a summary and quotes under 40 words, and the
-source line. A record that cannot be read refuses that write alone.
+(`GOOGLE_NOTE_GUIDANCE`, from `@schlessera/brain-ui-sdk/tool-contracts`, the
+words the system brief states): facts, a summary and quotes under 40 words,
+the source line, and that Gmail ids and web links go only there. A shell
+command's refusal also carries the rule's reach over the shell
+(`GOOGLE_NOTE_SHELL_GUIDANCE`, #6028) before `Nothing was written.`. A record
+that cannot be read refuses that write alone.
+
+On Claude's native path the model reads the note rule's own refusal (#6028).
+The runtime runs a call's PreToolUse hooks in parallel and keeps the reason of
+the last deny it receives, and the backend's first deny of a call marks it
+refused at the safety collector, which takes that call's admission view out of
+recording. A later stale-admission deny that the backend's fenced PreToolUse
+hooks give the same call carries the first such deny's reason
+(`createPermissionWiring`, `packages/ui-backend-claude/src/permission-hooks.ts`),
+so a sibling hook that finishes after the note rule's refusal no longer
+replaces it with the stale-admission text. Any other deny keeps its own
+reason, so which reason the runtime keeps never depends on which hook finished
+first. Every such deny stays a deny. A `canUseTool` deny is not covered.
 
 **The source line** (`GOOGLE_NOTE_SOURCE_LINE`), on its own line at the end
 of the note, one or more:
