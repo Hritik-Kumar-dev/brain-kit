@@ -29,8 +29,13 @@ import {
 const registry = createToolRendererRegistry();
 registerBuiltinRenderers(registry);
 const read = CALENDAR_TOOL_NAMES.read;
-function draw(input: ToolCallView["input"], record: string, backend: "pi" | "claude" = "pi") {
-  const tool = { id: "read", name: visibleToolName(read, backend), input, output: record };
+function draw(
+  input: ToolCallView["input"],
+  record: string,
+  backend: "pi" | "claude" = "pi",
+  isError = false,
+) {
+  const tool = { id: "read", name: visibleToolName(read, backend), input, output: record, isError };
   const renderer = registry.resolve(tool, backend)!;
   expect(renderer.label).toBe("Google Calendar");
   const Output = renderer.Output!;
@@ -88,6 +93,74 @@ test("suggestions never establish free gaps and preserve unknown, omitted and fu
     expect(html.includes("joint availability unknown")).toBe(omitted_count !== 0);
     expect(html.includes("1 attendee omitted")).toBe(omitted_count === 1);
     expect(html + copy).not.toContain("calypso@ogygia.example");
+  }
+});
+test("failed mixed queries show separate free/busy guidance in the card and copy", () => {
+  const mixed = { ...busyInput, ...suggestionInput };
+  const error =
+    "Input validation error: Invalid arguments for tool " +
+    read +
+    ": " +
+    suggestionInput.attendees[0];
+  const guidance = "Use separate free/busy calls for calendars and attendees.";
+  for (const backend of ["claude", "pi"] as const) {
+    const refusal = JSON.stringify({
+      ok: false,
+      tool: read,
+      error: { code: "invalid_input", reason: "schema", message: error },
+    });
+    const mcp = "MCP error -32602: " + error;
+    expect(draw(mixed, mcp, backend, true).copy).toBe(guidance);
+    for (const unrelated of [
+      refusal.replace('"schema"', '"cursor"'),
+      output(busy).slice(0, -1),
+      "Connection failed",
+      mcp.replace(read, CALENDAR_TOOL_NAMES.event),
+      "Input validation error:",
+      "Input validation error: Invalid arguments for tool " + read + ": ",
+      refusal.replace(read, CALENDAR_TOOL_NAMES.event),
+    ]) {
+      const { html, copy } = draw(mixed, unrelated, backend, true);
+      expect(html, "CALENDAR_UNRELATED_FAILURE").toContain("Cannot display");
+      expect(copy).toContain("Cannot display");
+    }
+    for (const input of [mixed, { ...mixed, view: "structured", duration_minutes: 30 }]) {
+      const structured = draw(input, refusal, backend);
+      expect(structured.copy).toBe(guidance);
+      expect(structured.html).toContain(guidance);
+      expect(structured.html).not.toContain(suggestionInput.attendees[0]!);
+      const { html, copy, row } = draw(input, error, backend, true);
+      expect(html, "CALENDAR_MIXED_CARD").toContain(guidance);
+      expect(copy, "CALENDAR_MIXED_COPY").toBe(guidance);
+      expect(html + copy + row).not.toContain(suggestionInput.attendees[0]!);
+    }
+    for (const input of [
+      busyInput,
+      suggestionInput,
+      { ...mixed, target: undefined },
+      { ...mixed, target: "events" },
+      { calendars: mixed.calendars, attendees: mixed.attendees },
+      { ...mixed, start: "invalid" },
+      { ...mixed, end: mixed.start },
+      { ...mixed, attendees: [] },
+      { ...mixed, attendees: ["invalid"] },
+      { ...mixed, duration_minutes: 0 },
+      { ...mixed, calendars: ["invalid"] },
+      { ...mixed, view: "content" },
+      { ...mixed, cursor },
+    ]) {
+      const structured = draw(input, refusal, backend, true);
+      expect(structured.html + structured.copy, "CALENDAR_AMBIGUOUS_FAILURE").not.toContain(
+        suggestionInput.attendees[0]!,
+      );
+      expect(structured.copy).toContain("Cannot display");
+      const { html, copy } = draw(input, error, backend, true);
+      expect(html).toContain("Cannot display");
+      expect(copy).toContain("Cannot display");
+    }
+    expect(draw(mixed, error, backend).copy).toContain("Cannot display");
+    expect(draw(mixed, output(busy), backend, true).copy).toContain("Cannot display");
+    expect(draw(mixed, output(busy), backend).html).toContain("Cannot display");
   }
 });
 test("cut, malformed and mismatched records cannot expose event text or raw identifiers", () => {
