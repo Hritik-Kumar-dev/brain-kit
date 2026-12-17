@@ -245,6 +245,9 @@ export "." (./src/index.ts)
   HANDOFF_MAX_CHARS
   HANDOFF_MAX_REFERENCES
   HANDOFF_REFERENCES_HEADING
+  HANDOFF_RETRIED_HEADING
+  HANDOFF_RETRY_CAPABILITY
+  HANDOFF_RETRY_NOT_FIRST
   HOST_STOP_CAUSES
   HOST_STOP_OUTCOME_DETAIL_PREFIX
   HOST_TIMEOUT_OUTCOME_DETAIL
@@ -589,6 +592,7 @@ export "." (./src/index.ts)
   type WorkerLimitSource
   type WorkerLimitsStatus
   composeHandoffText
+  composeRetriedHandoffText
   hostStopFromOutcomeDetail
   hostStopOutcomeDetail
   isBillingMode
@@ -1159,6 +1163,9 @@ export "./client" (./src/client/index.ts)
   HANDOFF_MAX_CHARS
   HANDOFF_MAX_REFERENCES
   HANDOFF_REFERENCES_HEADING
+  HANDOFF_RETRIED_HEADING
+  HANDOFF_RETRY_CAPABILITY
+  HANDOFF_RETRY_NOT_FIRST
   HOST_STOP_CAUSES
   HOST_STOP_OUTCOME_DETAIL_PREFIX
   HOST_TIMEOUT_OUTCOME_DETAIL
@@ -1627,6 +1634,7 @@ export "./client" (./src/client/index.ts)
   apifyOperationOf
   bridgeContractForToolName
   composeHandoffText
+  composeRetriedHandoffText
   createAsrClient
   createAsrClientRegistry
   createContentRendererRegistry
@@ -2211,6 +2219,9 @@ export "./protocol" (./src/protocol.ts)
   HANDOFF_MAX_CHARS
   HANDOFF_MAX_REFERENCES
   HANDOFF_REFERENCES_HEADING
+  HANDOFF_RETRIED_HEADING
+  HANDOFF_RETRY_CAPABILITY
+  HANDOFF_RETRY_NOT_FIRST
   HOST_STOP_CAUSES
   HOST_STOP_OUTCOME_DETAIL_PREFIX
   HOST_TIMEOUT_OUTCOME_DETAIL
@@ -2550,6 +2561,7 @@ export "./protocol" (./src/protocol.ts)
   type WorkerLimitSource
   type WorkerLimitsStatus
   composeHandoffText
+  composeRetriedHandoffText
   hostStopFromOutcomeDetail
   hostStopOutcomeDetail
   isBillingMode
@@ -3430,6 +3442,9 @@ export "./server" (./src/server/index.ts)
   HANDOFF_MAX_CHARS
   HANDOFF_MAX_REFERENCES
   HANDOFF_REFERENCES_HEADING
+  HANDOFF_RETRIED_HEADING
+  HANDOFF_RETRY_CAPABILITY
+  HANDOFF_RETRY_NOT_FIRST
   HOST_STOP_CAUSES
   HOST_STOP_OUTCOME_DETAIL_PREFIX
   HOST_TIMEOUT_OUTCOME_DETAIL
@@ -3967,6 +3982,7 @@ export "./server" (./src/server/index.ts)
   closedRings
   compileConfirmPatterns
   composeHandoffText
+  composeRetriedHandoffText
   createKeyedLock
   createToolPermissionRequest
   createTranscriptStore
@@ -15995,6 +16011,12 @@ signatures (every public export and the types it is made of)
     const HANDOFF_MAX_REFERENCES: 8;
   HANDOFF_REFERENCES_HEADING (packages/ui-sdk/src/protocol.ts)
     const HANDOFF_REFERENCES_HEADING: "References:";
+  HANDOFF_RETRIED_HEADING (packages/ui-sdk/src/protocol.ts)
+    const HANDOFF_RETRIED_HEADING: "The message that failed in the earlier chat, sent again:";
+  HANDOFF_RETRY_CAPABILITY (packages/ui-sdk/src/protocol.ts)
+    const HANDOFF_RETRY_CAPABILITY: "handoffRetry";
+  HANDOFF_RETRY_NOT_FIRST (packages/ui-sdk/src/protocol.ts)
+    const HANDOFF_RETRY_NOT_FIRST: "This message wasn't the chat's first. Review the handoff to retry it on another profile.";
   HOST_STOP_CAUSES (packages/ui-sdk/src/protocol.ts)
     const HOST_STOP_CAUSES: readonly ["safety_recording", "change_journal", "approval_record", "inbox_share", "egress_record"];
   HOST_STOP_OUTCOME_DETAIL_PREFIX (packages/ui-sdk/src/protocol.ts)
@@ -16007,6 +16029,7 @@ signatures (every public export and the types it is made of)
         sourceSessionId: string;
         references: string[];
         attachmentRefs?: ChatAttachmentReference[];
+        retryOfTurnId?: string;
     }
   HelloState (packages/ui-sdk/src/client/ws-client.ts)
     export type HelloState = "pending" | "received" | "absent";
@@ -19797,6 +19820,7 @@ signatures (every public export and the types it is made of)
         outcomeDetail?: string;
         failure?: TurnFailure;
         retryOfTurnId?: string;
+        retrySentAt?: number;
         stateRoom?: StateRoomObservation;
     }
   ServerRetryReceipt (packages/ui-sdk/src/protocol.ts)
@@ -19811,6 +19835,10 @@ signatures (every public export and the types it is made of)
         attachmentCount?: number;
         source?: MessageSource;
         thinkingLevel?: ThinkingLevel;
+        retried?: {
+            offset: number;
+            sentAt?: number;
+        };
     }
   ServerSafetyHistory (packages/ui-sdk/src/safety.ts)
     export type ServerSafetyHistory = z.infer<typeof serverSafetyHistorySchema>;
@@ -20011,6 +20039,12 @@ signatures (every public export and the types it is made of)
         failure?: TurnFailure;
         runtimeNotice?: RuntimeNotice;
         retryOfTurnId?: string;
+        retrySentAt?: number;
+        retryText?: string;
+        retried?: {
+            offset: number;
+            sentAt?: number;
+        };
         turnId?: string;
         journal?: import("./turn-journal.js").TurnJournalSummary;
     }
@@ -21911,6 +21945,11 @@ signatures (every public export and the types it is made of)
     export function compileConfirmPatterns(sources: readonly ConfirmPatternSource[], onInvalid: (source: string, message: string) => void): CompiledConfirmPattern[];
   composeHandoffText (packages/ui-sdk/src/protocol.ts)
     export function composeHandoffText(summary: string, references: readonly string[]): string;
+  composeRetriedHandoffText (packages/ui-sdk/src/protocol.ts)
+    export function composeRetriedHandoffText(handoffText: string, retained: string): {
+        text: string;
+        offset: number;
+    };
   contentRendererConformance (packages/ui-sdk/src/testing/content-renderers.ts)
     export function contentRendererConformance(pack: ContentRendererPack, fixtures: ContentRendererFixtures): Promise<void>;
   conversationAudioFormatSchema (packages/ui-sdk/src/schemas.ts)
