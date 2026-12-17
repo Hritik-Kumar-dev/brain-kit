@@ -2000,9 +2000,21 @@ eligibility. Snapshot checks retain the exact value.
 The owner needs the `calendar.events` scope. Missing write access refuses
 `unavailable/write_scope_missing` before preparation. Each change needs an
 [exact card](wire.md#calendar-write-approval-additive-4226). Each existing target
-needs a readable, confirmed event with explicit audience evidence. For an
-edit or deletion the organizer must match the selected calendar ID, or the
-account for primary. RSVP requires an invitation on primary from another
+needs a readable, confirmed event with a verified audience. For an edit or
+deletion the organizer must match the selected calendar ID, or the account
+for primary.
+
+For write receipts, edits, deletions and separately approved compensation,
+an absent `attendees` field counts as zero attendees only on an otherwise
+complete primary event whose organizer matches the verified mailbox and
+has `self: true`. Any explicit creator `self` flag must also agree with the
+creator's address on that copy. Truncated or hidden lists, conflicting
+identity evidence and secondary copies cannot use this exception. It cannot
+verify an expected guest, an RSVP or calendar privacy. Locked snapshot checks still
+distinguish an absent field from an empty list. Structured reads still
+report `attendee_count: null` for an absent list.
+
+RSVP requires an invitation on primary from another
 organizer with the connected account among the attendees. Approval shows
 the previous and proposed status and comment. A prior status or comment
 that cannot be represented in full stops the request. The host sends
@@ -2029,7 +2041,9 @@ sends only email objects on creation and only the differences as
 include the owner Google adds automatically on an invitation. The owner
 appears in the proposed audience and must match the invite list even when
 the caller supplied only the other guests. A create
-with 50 other addresses refuses before approval. An edit cannot add or remove that owner.
+with 50 other addresses refuses before approval. An edit cannot add or
+remove that owner. If the owner is absent from the attendee list on
+primary, an edit cannot invite new guests.
 A primary invitation receipt missing the owner leaves the outcome uncertain.
 Restorations and compensating deletions check a recorded self attendee
 against today's list.

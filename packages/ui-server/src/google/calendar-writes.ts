@@ -2,6 +2,7 @@
  * lock after the answer. The full event digest is part of the approval key. */
 import { createHash, randomBytes } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
+import { z } from "zod";
 import {
   CALENDAR_LIMITS,
   calendarAddress,
@@ -58,26 +59,26 @@ export function calendarAddressMatches(expected: string, actual: string | null |
   return calendarAddress.safeParse(actual).success && googleAccountsMatch(expected, actual);
 }
 
-export function noGuestAudience(event: Event, account: string) {
+export function noGuestAudience(event: Event, account: string, calendar: string, count: number) {
+  const people = audience(event, account, calendar);
   return (
-    !!event.attendees &&
-    !event.attendeesOmitted &&
-    event.attendees.length <= 1 &&
-    event.attendees.every(
-      (person) =>
-        calendarAddressMatches(account, person.email) &&
-        !person.additionalGuests &&
-        !person.resource,
-    )
+    people.length === count &&
+    people.length <= 1 &&
+    people.every((email) => calendarAddressMatches(account, email))
   );
 }
 
-/** Refuse missing evidence. The self flag alone can identify a different
- * calendar's copy. The organizer identifies the selected calendar. Only
- * the verified account counts as self when checking the attendee list. */
-export function noGuestFields(event: Event, account: string, calendar: string): Fields {
-  if (!noGuestAudience(event, account)) refuse("event_ineligible");
-  return eventFields(event, calendar === "primary" ? account : calendar);
+export function matchesNoGuestFields(
+  event: Event,
+  account: string,
+  calendar: string,
+  count: number,
+  expected: Fields,
+) {
+  return (
+    noGuestAudience(event, account, calendar, count) &&
+    matchesCalendarFields(eventFields(event, calendar === "primary" ? account : calendar), expected)
+  );
 }
 
 function eventFields(event: Event, copy: string, organizer = copy): Fields {
@@ -123,7 +124,7 @@ function eventFields(event: Event, copy: string, organizer = copy): Fields {
 /** Google may render the exact same instant in another display zone.
  * This only verifies returned fields. Approval and locked snapshot
  * comparisons still cover the complete, unmodified response. */
-export function matchesCalendarFields(actual: Fields, expected: Fields) {
+function matchesCalendarFields(actual: Fields, expected: Fields) {
   const { start, end, ...other } = actual;
   const { start: from, end: to, ...rest } = expected;
   return (
@@ -216,7 +217,9 @@ export function cancellationMatches(approved: string, cancelled: string) {
     return false;
   if (
     reply.attendees &&
-    (reply.attendees.length !== prior.attendees?.length ||
+    // The locked event already passed audience verification. Only the
+    // verified primary organizer can have an absent list at this point.
+    (reply.attendees.length !== (prior.attendees?.length ?? 0) ||
       !calendarAttendees.safeParse(reply.attendees.map((person) => person.email)).success ||
       reply.attendees.some(
         (person) => !prior.attendees?.some((priorPerson) => matches(priorPerson, person)),
@@ -231,13 +234,45 @@ export function cancellationMatches(approved: string, cancelled: string) {
   return true;
 }
 
-function audience(event: Event) {
+// Google defines both principal self flags relative to the same calendar
+// copy. The read projection omits creator, so check the original evidence.
+const creatorIdentity = z.object({
+  email: calendarAddress.optional(),
+  self: z.boolean().optional(),
+});
+function consistentCreator(event: Event, account: string) {
+  const { creator } = JSON.parse(event.snapshot);
+  if (creator === undefined) return true;
+  const parsed = creatorIdentity.safeParse(creator);
+  if (!parsed.success) return false;
+  const { email, self } = parsed.data;
+  return (
+    self === undefined || (email !== undefined && self === googleAccountsMatch(account, email))
+  );
+}
+
+// Google can omit an empty repeated field. Only a complete event on the
+// verified organizer's primary copy supplies that evidence (#6356). Callers
+// still validate the full event with eventFields and bind the raw snapshot.
+function audience(event: Event, account: string, calendar: string) {
+  if (event.attendeesOmitted) refuse("event_ineligible");
   const people = event.attendees;
-  if (
-    !people ||
-    event.attendeesOmitted ||
-    people.some((person) => person.additionalGuests || person.resource)
-  )
+  if (people === undefined) {
+    const organizer = event.organizer;
+    if (
+      calendar !== "primary" ||
+      organizer?.self !== true ||
+      !calendarAddressMatches(account, organizer.email) ||
+      !consistentCreator(event, account) ||
+      organizer.organizer === false ||
+      organizer.additionalGuests ||
+      organizer.resource ||
+      event.guestPermissions?.guestsCanSeeGuests === false
+    )
+      refuse("event_ineligible");
+    return [];
+  }
+  if (people.some((person) => person.additionalGuests || person.resource))
     refuse("event_ineligible");
   const parsed = calendarAttendees.safeParse(people.map((person) => person.email));
   if (!parsed.success) refuse("event_ineligible");
@@ -304,7 +339,7 @@ const prepare: NonNullable<GoogleWriteFactories["calendar.event.create"]> = asyn
     if (!read.ok) throw new GooglePreparationError(read.error);
     original = read.value;
     if (original.id !== eventId) refuse("event_handle");
-    previousAttendees = audience(original);
+    previousAttendees = audience(original, account, calendar);
     if (reply) {
       // A response acts as the connected attendee on their primary copy.
       // Never infer that identity from a self flag on a delegated calendar.
@@ -335,7 +370,14 @@ const prepare: NonNullable<GoogleWriteFactories["calendar.event.create"]> = asyn
   const added = difference(attendees, previousAttendees);
   const removed = difference(previousAttendees, attendees);
   if (action === "update") {
-    if (added.some(self) || removed.some(self)) refuse("event_ineligible");
+    // A primary invitation requires the owner, but an edit cannot add
+    // the owner to an event where they were not already attending.
+    if (
+      added.some(self) ||
+      removed.some(self) ||
+      (calendar === "primary" && added.length && !attendees.some(self))
+    )
+      refuse("event_ineligible");
     if (!added.length && !removed.length && isDeepStrictEqual(before, after))
       refuse("event_unchanged");
     if (original && hasNamedZone(original) && before && after && changesCalendarTime(before, after))
@@ -538,7 +580,7 @@ const prepare: NonNullable<GoogleWriteFactories["calendar.event.create"]> = asyn
           )
             return uncertain;
         } else {
-          const actual = audience(saved);
+          const actual = audience(saved, account, calendar);
           // A primary invitation always includes the owner. A no-guest
           // create can also return the owner as its only attendee.
           if (
