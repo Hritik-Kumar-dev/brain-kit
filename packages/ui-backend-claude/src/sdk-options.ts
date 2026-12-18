@@ -1152,6 +1152,8 @@ function assembleClaudeSdkTurn(
       turnTemp,
       calendarTools,
       secretTools,
+      // Only a session that retained them is listed the compact schemas (#6504).
+      retained?.bridgeSchemas === "compact",
       capabilities,
       (tools) => {
         assembledTools = tools;
@@ -1447,6 +1449,7 @@ function turnMcpServer(
   turnTemp: TurnTempAccess,
   calendarTools: CalendarRoster,
   secretTools: boolean,
+  compactSchemas: boolean,
   capabilities: readonly DeploymentCapability[] | undefined,
   observeTools: (tools: unknown[]) => void,
 ) {
@@ -1465,6 +1468,7 @@ function turnMcpServer(
   return createBrainUiMcpServer({
     observeTools,
     stableRoster: !req.autonomous,
+    compactSchemas,
     ...(capabilities ? { capabilities } : {}),
     proposePolicyChange,
     application: req.bridge,
