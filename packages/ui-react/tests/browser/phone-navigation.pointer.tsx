@@ -97,6 +97,7 @@ beforeAll(async () => {
   styles = document.createElement("style");
   styles.textContent = await commands.formConsumerStyles();
   document.head.append(styles);
+  await document.fonts.ready;
 });
 afterAll(async () => {
   styles?.remove();
@@ -107,7 +108,7 @@ afterAll(async () => {
   }
 });
 afterEach(async () => {
-  await commands.rankTouch("touchCancel", []);
+  if (inject("railPointer") !== "fine") await commands.rankTouch("touchCancel", []);
   document.documentElement.dataset.theme = "dark";
   localStorage.removeItem("brain-ui:notice-client");
   vi.unstubAllGlobals();
@@ -123,7 +124,8 @@ function pointer(): "fine" | "coarse" | "mixed" {
   return mode;
 }
 
-/** Lets effects and frames run. A scene whose test has ended stops here. */
+/** Lets effects, macrotasks and a paint frame run, then drains finite animations.
+ * A scene whose test has ended stops here. */
 const settle = async (s: Scene, n = 3) => {
   for (let i = 0; i < n; i++) {
     s.signal.throwIfAborted();
@@ -131,6 +133,19 @@ const settle = async (s: Scene, n = 3) => {
     await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
   }
   s.signal.throwIfAborted();
+  const pending = document
+    .getAnimations()
+    .filter(
+      (a) =>
+        a.playState === "running" &&
+        a.effect?.getComputedTiming().endTime !== Infinity &&
+        !!(a.effect as KeyframeEffect | null)?.target &&
+        s.host.contains((a.effect as KeyframeEffect).target),
+    );
+  if (pending.length) {
+    await Promise.allSettled(pending.map((a) => a.finished));
+    s.signal.throwIfAborted();
+  }
 };
 const rect = (el: Element) => el.getBoundingClientRect();
 const intersects = (a: DOMRect, b: DOMRect) =>
@@ -245,10 +260,14 @@ function must(s: Scene, name: string | RegExp, role?: string): HTMLElement {
  */
 async function press(s: Scene, el: HTMLElement, mode: string) {
   // A short viewport scrolls the control into reach first, as a thumb would.
-  el.scrollIntoView({ block: "nearest" });
-  await settle(s, 1);
-  const r = rect(el);
-  const point = { x: r.left + Math.min(6, r.width / 4), y: r.top + r.height / 2 };
+  let r = rect(el);
+  let point = { x: r.left + Math.min(6, r.width / 4), y: r.top + r.height / 2 };
+  if (!el.contains(document.elementFromPoint(point.x, point.y))) {
+    el.scrollIntoView({ block: "nearest" });
+    await settle(s, 1);
+    r = rect(el);
+    point = { x: r.left + Math.min(6, r.width / 4), y: r.top + r.height / 2 };
+  }
   const hit = document.elementFromPoint(point.x, point.y);
   expect(
     el.contains(hit),
@@ -471,13 +490,13 @@ for (const width of [320, 390])
       });
     }
 
-for (const theme of ["dark", "light"])
-  for (const [width, height] of [
-    [320, 640],
-    [390, 844],
-    [320, 568],
-    [320, 300],
-  ] as const) {
+for (const [width, height] of [
+  [320, 640],
+  [390, 844],
+  [320, 568],
+  [320, 300],
+] as const)
+  for (const theme of ["dark", "light"]) {
     test(`occupied Chat at ${width}×${height} (${theme}): the disc pair, the bar, DOM and focus order`, async (ctx) => {
       const mode = pointer();
       const s = await mount(ctx, "occupied", { width, height, theme });

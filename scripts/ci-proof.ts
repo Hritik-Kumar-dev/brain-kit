@@ -504,6 +504,21 @@ export async function executeProofCommands(
   return phases;
 }
 
+/**
+ * The full ten-minute endurance soak runs on the nightly schedule and when the
+ * caller asks for it (docs/decisions/browser-shards-and-endurance-cadence.md);
+ * `scripts/visual.mjs` forwards the variable into the pinned container.
+ */
+export function enduranceTierEnv(
+  category: string,
+  env: Record<string, string | undefined> = process.env,
+): { BRAIN_ENDURANCE_FULL?: "1" } {
+  return category === "endurance" &&
+    (env.BRAIN_ENDURANCE_FULL === "1" || env.GITHUB_EVENT_NAME === "schedule")
+    ? { BRAIN_ENDURANCE_FULL: "1" }
+    : {};
+}
+
 if (import.meta.main) {
   try {
     if (process.argv[2] === "aggregate") {
@@ -609,7 +624,11 @@ if (import.meta.main) {
         process.env.BRAIN_WORKSPACE_BUILD || undefined,
       ).map((command) => ({
         ...command,
-        env: { ...(chrome ? { PUPPETEER_EXECUTABLE_PATH: chrome } : {}), ...command.env },
+        env: {
+          ...(chrome ? { PUPPETEER_EXECUTABLE_PATH: chrome } : {}),
+          ...enduranceTierEnv(category),
+          ...command.env,
+        },
       }));
       if (
         chrome &&

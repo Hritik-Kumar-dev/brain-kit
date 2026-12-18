@@ -18,6 +18,7 @@ import {
   sizeViewport,
 } from "./harness.js";
 import { TEXT, wait, settled, fixture, tap, button, expand } from "./recordings-tray-scene.js";
+import { watchdogMs } from "../../../../scripts/test-deadlines.js";
 
 // The recordings tray and local recording sheet at every width and theme: copy,
 // focus, reach and axe, split from recordings-tray.offline.tsx (#5266).
@@ -72,6 +73,15 @@ for (const theme of ["dark", "light"])
       c.root.stores.voice.setState({
         discovery: { snapshot: deepgramDiscovery(false), at: Date.now() + 24 * 60 * 60_000 },
       });
+      // The chat's Google changes panel loads lazily and reads the chat's
+      // inverses once it mounts; on a slow page that read lands after the
+      // snapshot below and reads as an action's request. Let it land first.
+      await expect
+        .poll(() => c.net.requests.some((r) => r.url.endsWith("/google/inverses")), {
+          message: "the chat's own Google inverses read has landed",
+          timeout: watchdogMs(10_000),
+        })
+        .toBe(true);
       const requestsBefore = c.net.requests.length;
       const framesBefore = c.net.frames.length;
       const row = await c.seed("interrupted");

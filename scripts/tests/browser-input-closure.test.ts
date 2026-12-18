@@ -15,12 +15,14 @@ import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import {
   closureSelects,
+  configSetupFiles,
   discoverInputClosure,
   discoverBrowserClosures,
   listBrowserSpecs,
   type ContentView,
   type InputDeclaration,
 } from "../browser-input-closure";
+import { discoverBrowserSpecsStatic } from "../diagram-export-producer.mjs";
 const roots: string[] = [];
 afterEach(() => {
   for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true });
@@ -748,10 +750,12 @@ test("the listing's own exit code decides it: a child process or worker that exi
     "scripts/visual.mjs": 'const projects = projectArgs.length ? [] : ["visual"];\n',
     "packages/ui-kit/tests/visual/sails.visual.tsx": "export {};\n",
   });
-  const listing = ["visual", "ui-react-layout", "ui-react-endurance"].map((project) => ({
-    projectName: `${project} (chromium)`,
-    file: join(root, "packages/ui-kit/tests/visual/sails.visual.tsx"),
-  }));
+  const listing = ["visual", "ui-react-layout-a", "ui-react-layout-b", "ui-react-endurance"].map(
+    (project) => ({
+      projectName: `${project} (chromium)`,
+      file: join(root, "packages/ui-kit/tests/visual/sails.visual.tsx"),
+    }),
+  );
   const runner = (exit: number) =>
     `import { spawnSync } from "node:child_process";\n` +
     `import { writeFileSync } from "node:fs";\n` +
@@ -772,6 +776,168 @@ test("the listing's own exit code decides it: a child process or worker that exi
     listBrowserSpecs(root)
       .map((spec) => spec.project)
       .sort(),
-  ).toEqual(["ui-react-endurance", "ui-react-layout", "visual"]);
+  ).toEqual(["ui-react-endurance", "ui-react-layout-a", "ui-react-layout-b", "visual"]);
   expect(readdirSync(join(root, "tmp")), "LISTING_FILES_REMOVED").toEqual([]);
+});
+
+test("endurance input closure has zero unresolved edges and ignores unrelated server changes", () => {
+  const repoRoot = resolve(import.meta.dir, "../..");
+  const closures = discoverBrowserClosures(repoRoot);
+  expect(closures.endurance.unresolved, "ENDURANCE_ZERO_UNRESOLVED").toEqual([]);
+  expect(closures.endurance.files).toContain("packages/ui-kit/vitest.endurance.config.ts");
+  expect(closures.endurance.files).not.toContain("packages/ui-kit/vitest.config.ts");
+  expect(
+    closureSelects(["packages/ui-server/src/http/routes.ts"], closures.endurance, true),
+    "UNRELATED_SERVER_ROUTE_DOES_NOT_SELECT_ENDURANCE",
+  ).toBe(false);
+  expect(
+    closureSelects(["packages/ui-react/src/lib/recordings.ts"], closures.endurance, true),
+    "RECORDINGS_LIB_SELECTS_ENDURANCE",
+  ).toBe(true);
+  expect(
+    closureSelects(["packages/ui-react/src/voice/local-capture.ts"], closures.endurance, true),
+    "LOCAL_CAPTURE_SELECTS_ENDURANCE",
+  ).toBe(true);
+  // Vitest loads setupFiles by path, so no import edge reaches them; with zero
+  // unresolved edges nothing else would select endurance when one changes.
+  const setup = configSetupFiles(repoRoot, "packages/ui-kit/vitest.endurance.config.ts");
+  expect(setup).toEqual([
+    "packages/ui-kit/tests/visual/browser-isolation-setup.ts",
+    "packages/ui-kit/tests/visual/worker-boundary-setup.ts",
+  ]);
+  for (const file of setup)
+    expect(
+      closureSelects([file], closures.endurance, false),
+      `SETUP_FILE_SELECTS_ENDURANCE ${file}`,
+    ).toBe(true);
+}, 30_000);
+
+test("the static browser project manifest lists exactly what Vitest lists", () => {
+  // selectDiagramExportProjects simulates the browser shard split from the
+  // manifest; a drift from Vitest's own listing would put the native diagram
+  // producer on the wrong shard.
+  const repoRoot = resolve(import.meta.dir, "../..");
+  const specs = listBrowserSpecs(repoRoot);
+  const listed = specs.map((spec) => `${spec.project}::${spec.file}`);
+  const projects = [...new Set(specs.map((spec) => spec.project))].sort();
+  const manifest = discoverBrowserSpecsStatic(repoRoot, projects);
+  expect(manifest, "every listed project has a manifest entry").not.toBeNull();
+  expect(manifest!.map((spec) => spec.key).sort(), "MANIFEST_MATCHES_VITEST").toEqual(
+    listed.sort(),
+  );
+}, 60_000);
+
+test("configSetupFiles reads string setupFiles and refuses what it cannot resolve", () => {
+  const root = fixture({
+    "pkg/vitest.config.ts":
+      'export default { test: { setupFiles: ["./setup/a.ts"], projects: [{ test: { setupFiles: ["./setup/b.ts", "./setup/a.ts"] } }] } };',
+    "pkg/setup/a.ts": "",
+    "pkg/setup/b.ts": "",
+    "pkg/dynamic.config.ts": "export default { test: { setupFiles: [setup] } };",
+    "pkg/missing.config.ts": 'export default { test: { setupFiles: ["./setup/c.ts"] } };',
+  });
+  expect(configSetupFiles(root, "pkg/vitest.config.ts")).toEqual([
+    "pkg/setup/a.ts",
+    "pkg/setup/b.ts",
+  ]);
+  expect(() => configSetupFiles(root, "pkg/dynamic.config.ts")).toThrow("not a string literal");
+  expect(() => configSetupFiles(root, "pkg/missing.config.ts")).toThrow("missing setup file");
+});
+
+test("a failed listing stops its sibling, which then writes no files (#6414)", () => {
+  const root = fixture({
+    "scripts/visual.mjs": 'const projects = projectArgs.length ? [] : ["visual"];\n',
+    "packages/ui-kit/tests/visual/sails.visual.tsx": "export {};\n",
+    "packages/ui-kit/vitest.endurance.config.ts": "export default {};\n",
+  });
+  // The main listing fails at once; the endurance listing would publish later.
+  const runner =
+    `import { writeFileSync } from "node:fs";\n` +
+    `const output = process.argv.find((argument) => argument.startsWith("--json=")).slice("--json=".length);\n` +
+    `if (!process.argv.includes("--config=vitest.endurance.config.ts")) process.exit(1);\n` +
+    `await new Promise((done) => setTimeout(done, 1500));\n` +
+    `writeFileSync(output, "[]");\n` +
+    `process.exit(0);\n`;
+  mkdirSync(join(root, "node_modules/vitest"), { recursive: true });
+  writeFileSync(join(root, "node_modules/vitest/vitest.mjs"), runner);
+  expect(() => listBrowserSpecs(root), "MAIN_LISTING_FAILS").toThrow(
+    "Installed Vitest discovery failed",
+  );
+  Bun.sleepSync(2500);
+  expect(readdirSync(join(root, "tmp")), "NO_LATE_LISTING_FILES").toEqual([]);
+});
+
+test("write-only openSync is ignored while read/dynamic openSync and computed calls stay fail-closed", () => {
+  const root = fixture({
+    "write-only.ts":
+      'import { openSync } from "node:fs"; openSync("/tmp/out.bin", "w", 0o600); openSync("/tmp/a.bin", "ax");',
+    "read-open.ts": 'import { openSync } from "node:fs"; openSync(target, "r");',
+    "rw-open.ts": 'import { openSync } from "node:fs"; openSync(target, "w+");',
+    "dynamic-open.ts": 'import { openSync } from "node:fs"; openSync(target, flags);',
+    "pure-dispatch.ts":
+      "const handlers: Record<string, (x: string) => void> = {}; handlers[kind](msg);",
+    "global-computed.ts": "globalThis[method](target);",
+    "literal-fulfill.ts": 'route["fulfill"]({ path: file });',
+    "literal-read.ts": 'import * as fs from "node:fs"; fs["readFileSync"](target);',
+    "dynamic-fulfill.ts": "route[verb]({ path: file });",
+    "dynamic-import.ts": 'const fs = await import("node:fs"); (await import("node:fs"))[op](p);',
+    "local-table.ts":
+      'import { helper } from "./helper.ts"; import * as others from "./others.ts"; function own() {} const table = { a: (x: string) => x, b() {}, c: helper, d: own, own, ...others }; table[kind](msg);',
+    "helper.ts": "export const helper = () => 1;",
+    "others.ts": "export const more = () => 2;",
+    "shadowed-table.ts":
+      "function own() {} const table = { own }; export async function handler(table: any, verb: string, file: string) { await table[verb]({ path: file }); }",
+    "alias-table.ts":
+      'import * as fs from "node:fs"; const h = fs.readFileSync; const table = { read: h }; table[k](p);',
+    "spread-table.ts":
+      'import * as fs from "node:fs"; const o = { read: fs.readFileSync }; const table = { ...o }; table[k](p);',
+    "require-table.ts": "const loaders = { load: require }; loaders[name](path);",
+    "shorthand-require-table.ts": "const loaders = { require }; loaders[name](path);",
+    "read-table.ts":
+      'import { readFileSync } from "node:fs"; const table = { read: readFileSync }; table[kind](p);',
+  });
+  expect(discoverInputClosure(root, ["write-only.ts"]).unresolved).toEqual([]);
+  expect(discoverInputClosure(root, ["read-open.ts"]).unresolved).toEqual([
+    'Undeclared input read-open.ts: openSync(target, "r")',
+  ]);
+  expect(discoverInputClosure(root, ["rw-open.ts"]).unresolved).toEqual([
+    'Undeclared input rw-open.ts: openSync(target, "w+")',
+  ]);
+  expect(discoverInputClosure(root, ["dynamic-open.ts"]).unresolved).toEqual([
+    "Undeclared input dynamic-open.ts: openSync(target, flags)",
+  ]);
+  expect(discoverInputClosure(root, ["pure-dispatch.ts"]).unresolved).toEqual([]);
+  expect(discoverInputClosure(root, ["global-computed.ts"]).unresolved).toEqual([
+    "Undeclared input global-computed.ts: globalThis[method](target)",
+  ]);
+  // A string-literal key is checked as the dotted member it names (#6414 review).
+  expect(discoverInputClosure(root, ["literal-fulfill.ts"]).unresolved).toEqual([
+    'Undeclared input literal-fulfill.ts: route["fulfill"]({ path: file })',
+  ]);
+  expect(discoverInputClosure(root, ["literal-read.ts"]).unresolved).toEqual([
+    'Undeclared input literal-read.ts: fs["readFileSync"](target)',
+  ]);
+  // A computed call fails closed unless it goes through a same-file table of
+  // functions with no filesystem or process binding in it.
+  expect(discoverInputClosure(root, ["dynamic-fulfill.ts"]).unresolved).toEqual([
+    "Undeclared input dynamic-fulfill.ts: route[verb]({ path: file })",
+  ]);
+  expect(discoverInputClosure(root, ["dynamic-import.ts"]).unresolved).toContain(
+    'Undeclared input dynamic-import.ts: (await import("node:fs"))[op](p)',
+  );
+  expect(discoverInputClosure(root, ["local-table.ts"]).unresolved).toEqual([]);
+  expect(discoverInputClosure(root, ["shadowed-table.ts"]).unresolved).toEqual([
+    "Undeclared input shadowed-table.ts: table[verb]({ path: file })",
+  ]);
+  for (const file of ["alias-table.ts", "spread-table.ts"])
+    expect(discoverInputClosure(root, [file]).unresolved, file).toContain(
+      `Undeclared input ${file}: table[k](p)`,
+    );
+  for (const file of ["require-table.ts", "shorthand-require-table.ts"])
+    expect(discoverInputClosure(root, [file]).unresolved, file).toContain(
+      `Undeclared input ${file}: loaders[name](path)`,
+    );
+  expect(discoverInputClosure(root, ["read-table.ts"]).unresolved).toContain(
+    "Undeclared input read-table.ts: table[kind](p)",
+  );
 });

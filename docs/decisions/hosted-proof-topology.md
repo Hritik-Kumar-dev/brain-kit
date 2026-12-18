@@ -1,5 +1,11 @@
 # Hosted proof topology: eight unit partitions on main, four layout shards, one job per native proof
 
+> **Partially superseded (2026-12-17):** `PROOF_SHARDS.browser` was raised from
+> three to four in
+> [browser-shards-and-endurance-cadence.md](browser-shards-and-endurance-cadence.md)
+> ([#6425](https://github.com/schlessera/brain-kit/issues/6425)).
+> The original record below stays as written.
+
 > **2026-12-17 — Partly superseded by
 > [unit-worker-concurrency.md](unit-worker-concurrency.md)
 > (#6424, superseding the 2026-12-10 #5808 D3 keep-two ruling).** Hosted unit

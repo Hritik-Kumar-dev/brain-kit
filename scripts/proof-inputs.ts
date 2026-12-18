@@ -1,12 +1,13 @@
 /** Checkout identities and browser spec discovery shared by the planner, the
  * proof jobs and the merge path. */
 import { createHash } from "node:crypto";
-import { mkdirSync, readFileSync, rmSync, statSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, rmSync, statSync } from "node:fs";
 import { availableParallelism, loadavg } from "node:os";
 import { dirname, join, relative } from "node:path";
 import ts from "typescript";
 import { git } from "./lib/git";
 import { parse } from "./lib/source";
+import { LAYOUT_PROJECTS } from "./proof-shards";
 
 export interface Spec {
   project: string;
@@ -134,14 +135,27 @@ function inventoryPublication(output: string) {
  * approximately 2x that observation, not a guarantee under arbitrary starvation.
  * #2380's option A keeps this hard maximum; tests inject short native deadlines.
  */
-export async function browserInventory(root: string, deadlineMs = 30000): Promise<Spec[]> {
-  const output = join(root, "tmp", `proof-browser-inventory-${process.pid}.json`);
+/** Spawn one `vitest list --filesOnly` process bounded by `deadlineMs`. */
+async function listVitestConfig(
+  root: string,
+  deadlineMs: number,
+  configFile?: string,
+  suffix = "",
+): Promise<unknown[]> {
+  const output = join(root, "tmp", `proof-browser-inventory-${process.pid}${suffix}.json`);
   mkdirSync(dirname(output), { recursive: true });
   rmSync(output, { force: true });
   const started = performance.now();
   let timedOut = false;
   const p = Bun.spawn(
-    ["node", "../../node_modules/vitest/vitest.mjs", "list", "--filesOnly", `--json=${output}`],
+    [
+      "node",
+      "../../node_modules/vitest/vitest.mjs",
+      "list",
+      "--filesOnly",
+      ...(configFile ? [`--config=${configFile}`] : []),
+      `--json=${output}`,
+    ],
     {
       cwd: join(root, "packages/ui-kit"),
       stdout: "pipe",
@@ -197,16 +211,10 @@ export async function browserInventory(root: string, deadlineMs = 30000): Promis
       throw new Error("Native discovery process did not complete successfully");
     // Vitest's file channel is JSON.stringify + writeFileSync. Console output
     // may contain colored diagnostics; it is not the machine envelope.
-    const inventory = normalizeInventory(await Bun.file(output).json(), root);
-    const defaults = defaultBrowserProjects(root);
-    const expected = [...defaults, "ui-react-layout", "ui-react-endurance"].sort();
-    const actual = [...new Set(inventory.map((spec) => spec.project))].sort();
-    if (
-      new Set(expected).size !== expected.length ||
-      JSON.stringify(actual) !== JSON.stringify(expected)
-    )
-      throw new Error("Unknown or missing browser project discovery");
-    return inventory;
+    const parsed = await Bun.file(output).json();
+    if (!Array.isArray(parsed) || !parsed.length)
+      throw new Error("Missing or unbounded browser discovery");
+    return parsed;
   } catch (error) {
     stopDiscovery();
     await p.exited;
@@ -252,4 +260,29 @@ export async function browserInventory(root: string, deadlineMs = 30000): Promis
     await p.exited;
     rmSync(output, { force: true });
   }
+}
+
+export async function browserInventory(root: string, deadlineMs = 30000): Promise<Spec[]> {
+  const hasEnduranceConfig = existsSync(join(root, "packages/ui-kit/vitest.endurance.config.ts"));
+  // Each listing is bounded and removes its own files. Wait for both, so a
+  // failure never returns while a detached sibling is still running.
+  const settled = await Promise.allSettled([
+    listVitestConfig(root, deadlineMs),
+    ...(hasEnduranceConfig
+      ? [listVitestConfig(root, deadlineMs, "vitest.endurance.config.ts", "-endurance")]
+      : []),
+  ]);
+  const failed = settled.find((result) => result.status === "rejected");
+  if (failed) throw failed.reason;
+  const parts = settled.map((result) => (result as PromiseFulfilledResult<unknown[]>).value);
+  const inventory = normalizeInventory(parts.flat(), root);
+  const defaults = defaultBrowserProjects(root);
+  const expected = [...defaults, ...LAYOUT_PROJECTS, "ui-react-endurance"].sort();
+  const actual = [...new Set(inventory.map((spec) => spec.project))].sort();
+  if (
+    new Set(expected).size !== expected.length ||
+    JSON.stringify(actual) !== JSON.stringify(expected)
+  )
+    throw new Error("Unknown or missing browser project discovery");
+  return inventory;
 }

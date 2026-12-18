@@ -31,7 +31,7 @@
  * Usage:
  *   node scripts/visual.mjs                    # all ten kit projects, in the container
  *   node scripts/visual.mjs --project=visual --project=subjects # curated kit baselines
- *   node scripts/visual.mjs --project=ui-react-layout # offline consumer measurements
+ *   node scripts/visual.mjs --project=ui-react-layout-a --project=ui-react-layout-b # offline consumer measurements
  *   node scripts/visual.mjs --filter=Composer.stories --project=storybook # focused file
  *   node scripts/visual.mjs --update           # rewrite the baselines
  *   node scripts/visual.mjs --shard=1/2        # half the files of every project (CI)
@@ -146,6 +146,13 @@ const projects = projectArgs.length
       "diagrams-chromium",
       "diagrams-webkit",
     ];
+// Endurance has its own config (vitest.endurance.config.ts); the main config no
+// longer declares it, so a run mixing it with other projects would skip it
+// silently and still pass.
+if (projects.includes("ui-react-endurance") && projects.length > 1) {
+  console.error("--project=ui-react-endurance runs alone; run other projects separately");
+  process.exit(1);
+}
 
 function run(command, args, options = {}) {
   const result = spawnSync(command, args, { stdio: "inherit", ...options });
@@ -179,7 +186,13 @@ if (inside) {
   // combined CPU-based defaults overcommit startup/capture on the full matrix.
   // `--shard` still splits the combined file list, keeping both CI shards busy.
   const vitest = resolve(REPO, "node_modules/vitest/vitest.mjs");
-  const args = ["run", ...projects.map((project) => `--project=${project}`), schedulingArg];
+  const enduranceOnly = projects.length === 1 && projects[0] === "ui-react-endurance";
+  const args = [
+    "run",
+    ...(enduranceOnly ? ["--config=vitest.endurance.config.ts"] : []),
+    ...projects.map((project) => `--project=${project}`),
+    schedulingArg,
+  ];
   if (argv.includes("--proof-report")) {
     rmSync(resolve(REPO, "tmp/proof-cases.json"), { force: true });
     args.push("--reporter=default", `--reporter=${resolve(REPO, "scripts/proof-case-report.mjs")}`);
@@ -282,8 +295,11 @@ if (projects.some((project) => project.startsWith("diagrams-"))) {
 // Worktree .git indirection points outside the container mount. Capture on the
 // host and check again after exit; the reporter must not guess an identity.
 const proofCheckout = argv.includes("--proof-report") ? gitCheckout() : undefined;
-const onlineIndicator = !projects.some((project) =>
-  ["ui-react-layout", "ui-react-endurance"].includes(project),
+const onlineIndicator = !projects.some(
+  (project) =>
+    project === "ui-react-layout" ||
+    project.startsWith("ui-react-layout-") ||
+    project === "ui-react-endurance",
 );
 const status = run("docker", [
   "run",
@@ -330,6 +346,7 @@ const status = run("docker", [
         "GITHUB_JOB",
       ]
     : []),
+  ...(process.env.BRAIN_ENDURANCE_FULL ? ["-e", "BRAIN_ENDURANCE_FULL"] : []),
   ...(nativePrepared ? ["-e", `BRAIN_NATIVE_DIAGRAM_PREPARED=${nativePrepared}`] : []),
   IMAGE,
   // Capture public setup source before switching UID; a local checkout may be mode 0700.

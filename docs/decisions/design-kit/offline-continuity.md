@@ -1,5 +1,13 @@
 # Design kit — Offline continuity
 
+> **Partially superseded (2026-12-17):** the
+> [recording clocks entry](#recording-clocks-2026-11-01-3225)'s native endurance
+> soak now runs in full only on nightly `schedule` and manual
+> `BRAIN_ENDURANCE_FULL=1` runs; `main` pushes and draft heavy feedback run the tiered
+> proof in
+> [browser-shards-and-endurance-cadence.md](../browser-shards-and-endurance-cadence.md).
+> The record below stays as written.
+
 Part of the [design-kit decision record](../design-kit.md). Entries retain their
 original dates and order within this subject; the index maps the complete chronology
 and relationships with [other subjects](../design-kit.md#subjects).

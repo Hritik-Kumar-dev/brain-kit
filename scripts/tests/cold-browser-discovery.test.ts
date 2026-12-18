@@ -105,7 +105,7 @@ test("real browser discovery needs no workspace build outputs", async () => {
     );
     const inventory = await browserInventory(cold, DISCOVERY_WATCHDOG_MS);
     expect(inventory).toContainEqual({
-      project: "ui-react-layout",
+      project: "ui-react-layout-b",
       file: "packages/ui-react/tests/browser/hygiene-lifecycle.layout.tsx",
     });
     expect(inventory.some((spec) => spec.project === "ui-react-endurance")).toBe(true);
