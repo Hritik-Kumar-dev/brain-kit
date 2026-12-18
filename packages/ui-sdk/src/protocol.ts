@@ -520,6 +520,14 @@ export interface ClientChatMessage {
 
 /** Most characters a reviewed handoff summary may carry (#61). */
 export const HANDOFF_MAX_CHARS = 4000;
+
+/**
+ * What a handoff draft ends with when its source chat still awaits the answer
+ * to a deferred question (#5691): fixed words that quote nothing. The
+ * question does not move with the handoff.
+ */
+export const HANDOFF_UNANSWERED_NOTE =
+  "An earlier question in the original chat is still unanswered. It was not carried over; ask it again here if it still matters.";
 /** Most brain files a handoff may reference (#61). */
 export const HANDOFF_MAX_REFERENCES = 8;
 /** Settled messages the deterministic fallback draft is built from (#61). */
@@ -2582,7 +2590,13 @@ export type MessageSource =
   | "voice-dictate"
   | "voice-conversation"
   | "voice-context"
-  | "handoff";
+  | "handoff"
+  /**
+   * Host-written (#5691): the late answer to a question whose turn ended
+   * while it waited, sent by the host as the next turn's message. A client
+   * never sends it; the host reads it as `typed` when one does.
+   */
+  | "ask_answer";
 
 export type VoiceMode = "idle" | "dictate" | "conversation";
 
@@ -3878,10 +3892,20 @@ export interface AskUserAnnotation {
  * Server → Client. The agent wants to ask the user 1-4 questions.
  * The client must reply with ClientAskUserResponse using the same requestId.
  */
-export interface ServerAskUserRequest extends SessionScoped {
+export interface ServerAskUserRequest extends SessionScoped, AskAwaiting {
   type: "ask_user_request";
   requestId: string;
   questions: AskUserQuestion[];
+}
+
+/**
+ * On a re-sent ask request (additive, #5691): the question deferred its
+ * answer. Its turn ended or is ending, and the card stays answerable as
+ * "awaiting your answer": an answer sent to it starts the session's next
+ * turn. Absent on a question still waiting inside its turn.
+ */
+export interface AskAwaiting {
+  awaiting?: true;
 }
 
 /**
@@ -4024,7 +4048,7 @@ export interface AskUserListSpec {
  * answered in one card. Reply with ClientAskUserListResponse (or
  * ClientAskUserCancel to dismiss) using the same requestId.
  */
-export interface ServerAskUserListRequest extends SessionScoped, AskUserListSpec {
+export interface ServerAskUserListRequest extends SessionScoped, AskUserListSpec, AskAwaiting {
   type: "ask_user_list_request";
   requestId: string;
 }
@@ -4058,7 +4082,7 @@ export interface AskUserRankSpec {
   cutoff?: number;
 }
 /** Reply with ClientAskUserRankResponse, or dismiss with ClientAskUserCancel. */
-export interface ServerAskUserRankRequest extends SessionScoped, AskUserRankSpec {
+export interface ServerAskUserRankRequest extends SessionScoped, AskUserRankSpec, AskAwaiting {
   type: "ask_user_rank_request";
   requestId: string;
 }
@@ -5608,7 +5632,7 @@ export type {
   AskUserFormScaleAnswer,
   AskUserFormRankAnswer,
 } from "./tool-contracts/form.js";
-export interface ServerAskUserFormRequest extends SessionScoped, AskUserFormSpec {
+export interface ServerAskUserFormRequest extends SessionScoped, AskUserFormSpec, AskAwaiting {
   type: "ask_user_form_request";
   requestId: string;
 }
